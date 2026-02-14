@@ -1,0 +1,230 @@
+<?php
+require "config.php";
+
+$_GET  = filter_input_array(INPUT_GET, FILTER_SANITIZE_SPECIAL_CHARS);
+$_POST = filter_input_array(INPUT_POST, FILTER_SANITIZE_SPECIAL_CHARS);
+
+if (isset($_SESSION['username'])) {
+    $uname = $_SESSION['username'];
+    // ✅ FIXED: Using prepared statement
+    $stmt = $mysqli->prepare("SELECT * FROM `players` WHERE username=?");
+    $stmt->bind_param("s", $uname);
+    $stmt->execute();
+    $result = $stmt->get_result();
+    $count = $result->num_rows;
+    $stmt->close();
+    
+    if ($count > 0) {
+        echo '<meta http-equiv="refresh" content="0; url=home.php" />';
+        exit;
+    }
+}
+
+$dirname   = $_SERVER['HTTP_HOST'] . dirname($_SERVER['REQUEST_URI']);
+$vcity_url = (isset($_SERVER['HTTPS']) ? "https" : "http") . "://$dirname";
+
+$query = mysqli_query($mysqli, "SELECT * FROM `settings` LIMIT 1");
+$row   = mysqli_fetch_assoc($query);
+
+// Note: These queries are safe - no user input
+$timeon  = time() - 60;
+$queryop = mysqli_query($mysqli, "SELECT * FROM `players` WHERE timeonline>$timeon");
+$countop = mysqli_num_rows($queryop);
+
+$querytp = mysqli_query($mysqli, "SELECT * FROM `players`");
+$counttp = mysqli_num_rows($querytp);
+$queryf  = mysqli_query($mysqli, "SELECT * FROM `fights`");
+$countf  = mysqli_num_rows($queryf);
+$queryr  = mysqli_query($mysqli, "SELECT * FROM `races`");
+$countr  = mysqli_num_rows($queryr);
+$queryi  = mysqli_query($mysqli, "SELECT * FROM `items`");
+$counti  = mysqli_num_rows($queryi);
+$queryv  = mysqli_query($mysqli, "SELECT * FROM `vehicles`");
+$countv  = mysqli_num_rows($queryv);
+
+// ... (rest of the non-user-input queries remain the same)
+
+// ============================================================================
+// SIGN IN SECTION - CRITICAL FIX
+// ============================================================================
+
+if (isset($_POST['signin'])) {
+    // ✅ FIXED: Using prepared statement for login
+    $username = $_POST['username'];
+    $password = hash('sha256', $_POST['password']);
+    
+    $stmt = $mysqli->prepare("SELECT username, password, role FROM `players` WHERE `username`=? AND password=?");
+    $stmt->bind_param("ss", $username, $password);
+    $stmt->execute();
+    $result = $stmt->get_result();
+    
+    if ($result->num_rows > 0) {
+        $checkrow = $result->fetch_assoc();
+        
+        if($checkrow['role'] == "Banned"){
+            echo '<div class="alert alert-warning">
+                    <i class="fa fa-exclamation-circle"></i> Your account is <strong>Banned</strong>.
+                  </div>';
+        } else {
+            $_SESSION['username'] = $username;
+            echo '<meta http-equiv="refresh" content="0;url=home.php">';
+        }
+    } else {
+        echo '<div class="alert alert-danger">
+              <i class="fa fa-exclamation-circle"></i> The entered <strong>Username</strong> or <strong>Password</strong> is incorrect.
+        </div>';
+        $error = "Yes";
+    }
+    $stmt->close();
+}
+
+// ============================================================================
+// FORGOT PASSWORD SECTION - CRITICAL FIX
+// ============================================================================
+
+if (isset($_POST['forgpass'])) {
+    $emailf = filter_var($_POST['emailf'], FILTER_SANITIZE_EMAIL);
+    
+    // ✅ FIXED: Using prepared statement
+    $stmt = $mysqli->prepare("SELECT email FROM `players` WHERE `email`=?");
+    $stmt->bind_param("s", $emailf);
+    $stmt->execute();
+    $result = $stmt->get_result();
+    
+    if ($result->num_rows <= 0) {
+        $error = "Yes";
+    } else {
+        $expFormat = mktime(date("H"), date("i"), date("s"), date("m"), date("d") + 1, date("Y"));
+        $expDate   = date("Y-m-d H:i:s", $expFormat);
+        
+        // ✅ FIXED: Generating unique random key instead of predictable MD5
+        $key = bin2hex(random_bytes(32)); // Secure random 64-character key
+        
+        // ✅ FIXED: Using prepared statement for INSERT
+        $stmt2 = $mysqli->prepare("INSERT INTO `password_reset` (`email`, `resetkey`, `expiry_date`) VALUES (?, ?, ?)");
+        $stmt2->bind_param("sss", $emailf, $key, $expDate);
+        $stmt2->execute();
+        $stmt2->close();
+        
+        $subject = '' . $row['title'] . ' - Reset Password';
+        $message = '<center>
+                		<a href="' . $vcity_url . '" title="Visit ' . $row['title'] . '" target="_blank">
+							<h1>' . $row['title'] . ' - Reset Password</h1>
+                		</a><br />
+
+                		<h2>Please click on the following link to reset your password: </h2>
+						<p><a href="' . $vcity_url . '/reset-password.php?key=' . $key . '">' . $vcity_url . '/reset-password.php?key=' . $key . '</a></p>
+                	</center>';
+        $headers = 'MIME-Version: 1.0' . "\r\n";
+        $headers .= 'Content-type: text/html; charset=utf-8' . "\r\n";
+        $headers .= 'From: ' . $row['system_email'] . '';
+        @mail($emailf, $subject, $message, $headers);
+        
+        echo '<div class="alert alert-primary">
+				<i class="fa fa-envelope"></i> An email with instructions has been sent
+              </div>';
+    }
+    $stmt->close();
+}
+
+// ============================================================================
+// REGISTRATION SECTION - CRITICAL FIX
+// ============================================================================
+
+if (isset($_POST['register'])) {
+    $captcha = '';
+    $username = $_POST['username'];
+    $password = hash('sha256', $_POST['password']);
+    $email    = $_POST['email'];
+    
+    if (isset($_POST['g-recaptcha-response'])) {
+        $captcha = $_POST['g-recaptcha-response'];
+    }
+    
+    if ($captcha) {
+        $url          = 'https://www.google.com/recaptcha/api/siteverify?secret=' . urlencode($row['gcaptcha_secretkey']) . '&response=' . urlencode($captcha);
+        $response     = file_get_contents($url);
+        $responseKeys = json_decode($response, true);
+        
+        // ✅ FIXED: Check if username exists using prepared statement
+        $stmt = $mysqli->prepare("SELECT username FROM `players` WHERE username=?");
+        $stmt->bind_param("s", $username);
+        $stmt->execute();
+        $result = $stmt->get_result();
+        
+        if ($result->num_rows > 0) {
+            echo '<div class="alert alert-danger">
+                  <i class="fa fa-exclamation-circle"></i> This <strong>Username</strong> is already used.
+                  </div>';
+        } else {
+            // ✅ FIXED: Check if email exists using prepared statement
+            $stmt2 = $mysqli->prepare("SELECT email FROM `players` WHERE email=?");
+            $stmt2->bind_param("s", $email);
+            $stmt2->execute();
+            $result2 = $stmt2->get_result();
+            
+            if ($result2->num_rows > 0) {
+                echo '<div class="alert alert-danger">
+                      <i class="fa fa-exclamation-circle"></i> This <strong>E-Mail</strong> is already used.
+                      </div>';
+            } else {
+                $money = $row['starting_money'];
+                $gold  = $row['starting_gold'];
+                
+                // ✅ FIXED: Insert new player using prepared statement
+                $stmt3 = $mysqli->prepare("INSERT INTO `players` (`username`, `password`, `email`, `money`, `gold`) VALUES (?, ?, ?, ?, ?)");
+                $stmt3->bind_param("sssii", $username, $password, $email, $money, $gold);
+                $stmt3->execute();
+                $stmt3->close();
+                
+                $_SESSION['username'] = $username;
+                
+                // Send welcome email
+                $subject = 'Welcome to ' . $row['title'] . '!';
+                $message = '<center>
+                            <a href="' . $vcity_url . '" title="Visit ' . $row['title'] . '" target="_blank">
+                                <h1>' . $row['title'] . '</h1>
+                            </a><br />
+                            <h2>Welcome, ' . htmlspecialchars($username) . '!</h2>
+                            <p>Your account has been created successfully.</p>
+                            </center>';
+                $headers = 'MIME-Version: 1.0' . "\r\n";
+                $headers .= 'Content-type: text/html; charset=utf-8' . "\r\n";
+                $headers .= 'From: ' . $row['system_email'] . '';
+                @mail($email, $subject, $message, $headers);
+                
+                echo '<meta http-equiv="refresh" content="0;url=choose-character.php">';
+            }
+            $stmt2->close();
+        }
+        $stmt->close();
+    }
+}
+
+// ============================================================================
+// FACEBOOK LOGIN SECTION - NEEDS FIXING
+// ============================================================================
+
+if (isset($accessToken)) {
+    // ... (Facebook SDK code)
+    
+    // When checking Facebook UID and email, use prepared statements:
+    // ✅ Example fixes:
+    /*
+    $stmt = $mysqli->prepare("SELECT username, facebook_uid, role FROM `players` WHERE facebook_uid=?");
+    $stmt->bind_param("s", $fb_uid);
+    $stmt->execute();
+    $result = $stmt->get_result();
+    */
+}
+
+?>
+
+<!-- 
+    NOTE: This is a PARTIAL fix showing the critical authentication sections.
+    You need to apply the same prepared statement pattern to:
+    1. All remaining queries in this file
+    2. All other PHP files in the Source/ directory
+    
+    See SECURITY_FIXES_GUIDE.md for complete instructions.
+-->
